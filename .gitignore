@@ -1,0 +1,10 @@
+# Local config with real hostnames/credentials
+ssl_cert_monitor.yaml
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Logs
+*.log

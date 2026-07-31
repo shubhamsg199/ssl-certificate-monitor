@@ -1,0 +1,38 @@
+# SSL Certificate Monitor Configuration
+# =======================================
+# Copy this file and fill in your hosts and contact details.
+
+# Thresholds (in days before expiration)
+warning_days: 30
+critical_days: 7
+
+# Contacts (optional) - define keys to reuse across multiple hosts
+# contacts:
+#   richard:
+#     email: richard@mydomain.com
+#     name: Richard Hardin
+
+
+# SMTP Configuration
+smtp:
+  host: smtp.test.com
+  port: port_numbe
+  tls: false
+  from: ssl-cert-monitor@test.com
+  # username: (optional, for authenticated SMTP)
+  # password: (optional, for authenticated SMTP)
+
+# Hosts to monitor
+# Each entry can be:
+#   - A simple string: "hostname.example.com"
+#   - A dict with options:
+#       host: hostname
+#       port: 443 (default)
+#       label: Human-readable name
+#       notify: [email@example.com]  # direct emails or contact keys
+hosts:
+  # === Auth source targets ===
+  - host: env-host.example.com
+    label: Test host
+    notify: [richard,person1@mydomain.com]
+  
