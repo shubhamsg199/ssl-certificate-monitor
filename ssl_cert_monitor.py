@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+# ruff: noqa: UP017, UP041
 """SSL Certificate Expiration Monitor.
 
 Checks SSL certificate validity on configured hosts and sends email
@@ -35,29 +36,61 @@ DEFAULT_PORT = 443
 DEFAULT_TIMEOUT = 10
 
 
-def check_cert(host, port=DEFAULT_PORT, timeout=DEFAULT_TIMEOUT):
+def _connect_direct(host, port, timeout):
+    """Establish a direct TCP connection to host:port."""
+    return socket.create_connection((host, port), timeout=timeout)
+
+
+def _connect_via_proxy(host, port, proxy, timeout):
+    """Establish a TCP connection to host:port tunneled through an HTTP CONNECT proxy."""
+    if ':' in proxy:
+        proxy_host, proxy_port = proxy.rsplit(':', 1)
+        proxy_port = int(proxy_port)
+    else:
+        proxy_host = proxy
+        proxy_port = 3128
+
+    sock = socket.create_connection((proxy_host, proxy_port), timeout=timeout)
+    connect_req = f'CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n'
+    sock.sendall(connect_req.encode())
+
+    response = sock.recv(4096).decode()
+    status_line = response.split('\r\n')[0]
+    if '200' not in status_line:
+        sock.close()
+        raise ConnectionError(f'Proxy CONNECT failed: {status_line}')
+
+    return sock
+
+
+def check_cert(host, port=DEFAULT_PORT, timeout=DEFAULT_TIMEOUT, proxy=None):
     """Connect to host and retrieve SSL certificate details.
 
-    Returns a dict with cert info or an error dict if connection fails.
+    Tries direct connection first. If that fails and a proxy is configured,
+    retries through the proxy automatically.
     """
     context = ssl.create_default_context()
-    # Allow checking certs even if they're already expired or self-signed
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
 
     try:
-        with (
-            socket.create_connection((host, port), timeout=timeout) as sock,
-            context.wrap_socket(sock, server_hostname=host) as ssock,
-        ):
+        # Try direct connection first
+        try:
+            sock = _connect_direct(host, port, timeout)
+        except (socket.timeout, socket.gaierror, OSError) as direct_err:
+            if proxy:
+                logger.debug(f'  Direct connection failed ({direct_err}), retrying via proxy...')
+                sock = _connect_via_proxy(host, port, proxy, timeout)
+            else:
+                raise
+
+        with context.wrap_socket(sock, server_hostname=host) as ssock:
             cert = ssock.getpeercert(binary_form=True)
 
-        # Parse the DER cert to get expiration
         from cryptography import x509
         from cryptography.hazmat.backends import default_backend
 
         parsed = x509.load_der_x509_certificate(cert, default_backend())
-        # not_valid_after_utc was added in cryptography 42.x; older versions use not_valid_after
         if hasattr(parsed, 'not_valid_after_utc'):
             not_after = parsed.not_valid_after_utc
             not_before = parsed.not_valid_before_utc
@@ -276,8 +309,6 @@ def send_email(smtp_config, recipients, subject, text_body, html_body):
             server.login(username, password)
         server.sendmail(smtp_config['from'], recipients, msg.as_string())
 
-    logger.info(f'Email sent to {len(recipients)} recipients')
-
 
 def send_slack_webhook(webhook_url, text_body):
     """Send a notification to Slack via incoming webhook."""
@@ -379,6 +410,7 @@ Examples:
     contacts = config.get('contacts', {})
     smtp_config = config.get('smtp', {})
     slack_webhook = config.get('slack_webhook')
+    proxy = config.get('ipv6_proxy')
 
     if not hosts:
         logger.error('No hosts configured. Add hosts to your config file.')
@@ -396,7 +428,8 @@ Examples:
             port = entry.get('port', DEFAULT_PORT)
 
         logger.info(f'Checking {host}:{port}...')
-        result = check_cert(host, port)
+        host_proxy = entry.get('proxy', proxy)
+        result = check_cert(host, port, proxy=host_proxy)
         result['notify'] = entry.get('notify', [])
         result['label'] = entry.get('label', host)
         results.append(result)
@@ -429,31 +462,52 @@ Examples:
         logger.info('All certificates OK - no notifications needed')
         return
 
-    # Collect per-host recipients for affected certs
-    all_recipients = set()
-    for bucket in ('critical', 'warning', 'error'):
-        for result in classified[bucket]:
-            host_recipients = get_recipients_for_host(
-                {'notify': result.get('notify', [])}, contacts
-            )
-            all_recipients.update(host_recipients)
-
-    # Fall back to global recipients if no per-host ones configured
+    # Build per-recipient result lists so each person only sees their hosts
     global_recipients = config.get('global_notify', [])
     if isinstance(global_recipients, str):
         global_recipients = [global_recipients]
-    all_recipients.update(global_recipients)
 
-    if all_recipients and smtp_config:
-        subject_prefix = '🚨 ' if classified['critical'] else '⚠️ '
-        subject = f'{subject_prefix}SSL Cert Monitor: '
-        subject += f'{len(classified["critical"])} critical, {len(classified["warning"])} warning'
+    recipient_results = {}
+    affected_results = []
+    for bucket in ('critical', 'warning', 'error'):
+        affected_results.extend(classified[bucket])
 
-        try:
-            send_email(smtp_config, list(all_recipients), subject, text_report, html_report)
-        except Exception as e:
-            logger.error(f'Failed to send email: {e}')
-    elif all_recipients and not smtp_config:
+    if args.notify_all and not affected_results:
+        affected_results = classified['ok']
+
+    for result in affected_results:
+        host_recipients = get_recipients_for_host(
+            {'notify': result.get('notify', [])}, contacts
+        )
+        all_for_host = set(host_recipients) | set(global_recipients)
+        for recipient in all_for_host:
+            recipient_results.setdefault(recipient, []).append(result)
+
+    # Send a tailored email per recipient with only their hosts
+    if recipient_results and smtp_config:
+        email_errors = []
+        for recipient, results_for_recipient in recipient_results.items():
+            r_classified = classify_results(results_for_recipient, warning_days, critical_days)
+            r_text = format_text_report(r_classified, warning_days, critical_days)
+            r_html = format_html_report(r_classified, warning_days, critical_days)
+
+            subject_prefix = '🚨 ' if r_classified['critical'] else '⚠️ '
+            subject = f'{subject_prefix}SSL Cert Monitor: '
+            subject += (
+                f'{len(r_classified["critical"])} critical, '
+                f'{len(r_classified["warning"])} warning'
+            )
+
+            try:
+                send_email(smtp_config, [recipient], subject, r_text, r_html)
+            except Exception as e:
+                email_errors.append(str(e))
+
+        if email_errors:
+            logger.error(f'Failed to send {len(email_errors)} email(s)')
+        else:
+            logger.info('Email notifications sent successfully')
+    elif recipient_results and not smtp_config:
         logger.warning('Recipients configured but no SMTP settings - skipping email')
 
     if slack_webhook:

@@ -3,15 +3,11 @@
 # Copy this file and fill in your hosts and contact details.
 
 # Thresholds (in days before expiration)
-warning_days: 30
+warning_days: 25
 critical_days: 7
 
-# Contacts (optional) - define keys to reuse across multiple hosts
-# contacts:
-#   richard:
-#     email: richard@mydomain.com
-#     name: Richard Hardin
-
+# Proxy (optional) - used for ipv6 host connections
+ipv6_proxy: ipv6-proxy.example.com
 
 # SMTP Configuration
 smtp:
@@ -21,6 +17,7 @@ smtp:
   from: ssl-cert-monitor@test.com
   # username: (optional, for authenticated SMTP)
   # password: (optional, for authenticated SMTP)
+
 
 # Hosts to monitor
 # Each entry can be:
