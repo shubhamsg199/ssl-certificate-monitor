@@ -1,6 +1,6 @@
 # SSL Certificate Expiration Monitor
 
-A lightweight Python tool that checks SSL certificate validity on configured hosts and sends email/Slack reminders when certificates are approaching expiration.
+A lightweight Python tool that checks SSL certificate validity on configured hosts and sends email reminders when certificates are approaching expiration.
 
 ## Quick Start
 
@@ -29,7 +29,6 @@ python3 ssl_cert_monitor.py
 - Per-host notification lists (only alert relevant people)
 - Supports direct email addresses or named contact keys in `notify`
 - Email notifications via SMTP (HTML + plain text)
-- Optional Slack webhook notifications
 - JSON output mode for integration with other tools
 - `--dry-run` mode for safe testing
 
